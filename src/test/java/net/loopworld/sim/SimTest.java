@@ -22,6 +22,11 @@ public final class SimTest {
         birdCapacityRespected();
         configDefaultsAndOverrides();
         saveRoundTrip();
+        compositionMemory();
+        migrationMixesComposition();
+        spawnBiasSampling();
+        compositionSaveRoundTrip();
+        idListParsing();
         System.out.println(failures == 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");
         if (failures > 0) System.exit(1);
     }
@@ -149,6 +154,98 @@ public final class SimTest {
         for (Species s : Species.values()) same &= Math.abs(g.total(s) - g2.total(s)) < 1e-9;
         for (int i = 0; i < g.n * g.n; i++) same &= g.veg(i) == g2.veg(i);
         check(same, "all populations and vegetation identical after round-trip");
+    }
+
+    // ---- composition memory & biased spawns ----
+
+    private static EcologyGrid variantGrid(int n, long seed) {
+        java.util.Map<Species, java.util.List<String>> variants = new java.util.EnumMap<>(Species.class);
+        variants.put(Species.HERBIVORE, java.util.List.of("minecraft:cow", "minecraft:sheep"));
+        variants.put(Species.BIRD, java.util.List.of("minecraft:parrot", "naturalist:duck"));
+        return new EcologyGrid(n, 256, seed, new EcologyParams(), variants);
+    }
+
+    private static void compositionMemory() {
+        System.out.println("composition: deaths update the mix; a wiped cell remembers what lived there");
+        EcologyGrid g = variantGrid(4, 1);
+        int c = g.cell(0, 0);
+        g.set(Species.HERBIVORE, c, 10);
+        g.setLiveComposition(Species.HERBIVORE, c, java.util.Map.of("minecraft:cow", 4, "minecraft:sheep", 6));
+        g.recordDeath(Species.HERBIVORE, c, "minecraft:cow");
+        check(Math.abs(g.get(Species.HERBIVORE, c) - 9) < 1e-9, "death decrements the pool");
+        check(Math.abs(g.composition(Species.HERBIVORE, c).get("minecraft:cow") - 3.0 / 9) < 1e-9,
+                "dead type's share removed (4 cows -> 3 of 9)");
+        for (int i = 0; i < 9; i++) g.recordDeath(Species.HERBIVORE, c, i < 3 ? "minecraft:cow" : "minecraft:sheep");
+        check(g.get(Species.HERBIVORE, c) == 0, "cell hunted to zero");
+        check(g.composition(Species.HERBIVORE, c).getOrDefault("minecraft:sheep", 0.0) > 0.99,
+                "wiped cell remembers it was a sheep pasture");
+        g.setLiveComposition(Species.HERBIVORE, c, java.util.Map.of());   // mirroring zero live keeps memory
+        check(g.composition(Species.HERBIVORE, c).getOrDefault("minecraft:sheep", 0.0) > 0.99,
+                "mirroring an empty cell does not erase the memory");
+    }
+
+    private static void migrationMixesComposition() {
+        System.out.println("composition: migrants carry their home mix into neighbouring cells");
+        EcologyParams p = new EcologyParams();
+        p.herbBirth = 0; p.herbDeath = 0; p.killPerPred = 0; p.predDeath = 0;   // isolate migration
+        java.util.Map<Species, java.util.List<String>> variants = new java.util.EnumMap<>(Species.class);
+        variants.put(Species.HERBIVORE, java.util.List.of("minecraft:cow", "minecraft:sheep"));
+        EcologyGrid g = new EcologyGrid(4, 256, 2, p, variants);
+        int a = g.cell(0, 0), b = g.cell(1, 0);
+        for (int i = 0; i < g.n * g.n; i++) { g.setFrozen(i, true); g.set(Species.HERBIVORE, i, 0); }
+        g.setFrozen(a, false); g.setFrozen(b, false);                            // only these two exchange animals
+        g.set(Species.HERBIVORE, a, 10); g.setLiveComposition(Species.HERBIVORE, a, java.util.Map.of("minecraft:sheep", 10));
+        g.set(Species.HERBIVORE, b, 10); g.setLiveComposition(Species.HERBIVORE, b, java.util.Map.of("minecraft:cow", 10));
+        runDays(g, 20, 0, 108);
+        double aCow = g.composition(Species.HERBIVORE, a).getOrDefault("minecraft:cow", 0.0);
+        double bSheep = g.composition(Species.HERBIVORE, b).getOrDefault("minecraft:sheep", 0.0);
+        check(aCow > 0.05 && bSheep > 0.05, "both cells become mixed (cow into sheep cell: " + round(aCow) + ")");
+        check(Math.abs(g.total(Species.HERBIVORE) - 20) < 1e-6, "migration still conserves the pool");
+        double sumA = 0, sumB = 0;
+        for (double v : g.composition(Species.HERBIVORE, a).values()) sumA += v;
+        for (double v : g.composition(Species.HERBIVORE, b).values()) sumB += v;
+        check(Math.abs(sumA - 1) < 1e-9 && Math.abs(sumB - 1) < 1e-9, "fractions stay normalized");
+    }
+
+    private static void spawnBiasSampling() {
+        System.out.println("spawn bias: picks follow remembered fractions, uniform fallback when unknown");
+        java.util.Random rng = new java.util.Random(9);
+        java.util.List<String> avail = java.util.List.of("minecraft:cow", "minecraft:sheep");
+        int sheep = 0, N = 20000;
+        for (int i = 0; i < N; i++) {
+            String id = SpawnBias.pick(java.util.Map.of("minecraft:sheep", 0.9, "minecraft:cow", 0.1), avail, rng);
+            if ("minecraft:sheep".equals(id)) sheep++;
+        }
+        check(Math.abs(sheep / (double) N - 0.9) < 0.02, "90% sheep memory -> ~90% sheep spawns (" + sheep + "/" + N + ")");
+        int cow = 0;
+        for (int i = 0; i < N; i++) {
+            if ("minecraft:cow".equals(SpawnBias.pick(java.util.Map.of(), avail, rng))) cow++;
+        }
+        check(Math.abs(cow / (double) N - 0.5) < 0.03, "no memory -> uniform fallback");
+        String id = SpawnBias.pick(java.util.Map.of("naturalist:deer", 1.0), avail, rng);   // remembered mod gone
+        check(avail.contains(id), "memory of an uninstalled mod's animal falls back to available types");
+    }
+
+    private static void compositionSaveRoundTrip() throws IOException {
+        System.out.println("persistence: composition memory survives save/load (format LWE2)");
+        EcologyGrid g = variantGrid(4, 3);
+        int c = g.cell(1, 1);
+        g.set(Species.HERBIVORE, c, 8);
+        g.setLiveComposition(Species.HERBIVORE, c, java.util.Map.of("minecraft:sheep", 8));
+        for (int i = 0; i < 8; i++) g.recordDeath(Species.HERBIVORE, c, "minecraft:sheep");   // wipe, keep memory
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bos)) { g.write(out); }
+        EcologyGrid g2 = variantGrid(4, 999);
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bos.toByteArray()))) { g2.read(in); }
+        check(g2.get(Species.HERBIVORE, c) == 0
+                && g2.composition(Species.HERBIVORE, c).getOrDefault("minecraft:sheep", 0.0) > 0.99,
+                "wiped sheep pasture still remembers sheep after reload");
+    }
+
+    private static void idListParsing() {
+        System.out.println("config: id list parsing");
+        java.util.List<String> ids = LoopConfig.idList(" minecraft:cow , minecraft:sheep,,minecraft:cow, ");
+        check(ids.equals(java.util.List.of("minecraft:cow", "minecraft:sheep")), "trims, drops blanks and duplicates");
     }
 
     private static String round(double v) { return String.format("%.1f", v); }

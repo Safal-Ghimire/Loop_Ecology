@@ -30,6 +30,14 @@ public final class LoopConfig {
     public String birdEntityIds = "minecraft:parrot,naturalist:duck,naturalist:cardinal,naturalist:bluejay,"
             + "naturalist:canary,naturalist:robin,naturalist:finch,naturalist:sparrow,naturalist:vulture";
 
+    // Herding: a gentle "rejoin the herd" AI goal, only for animals that actually herd.
+    // It never overrides panic, breeding, following parents or attacking. Add mod herd animals here.
+    public boolean herdingEnabled = true;
+    public String herdingEntityIds = "minecraft:cow,minecraft:sheep,minecraft:goat,minecraft:horse,"
+            + "naturalist:deer,naturalist:boar,naturalist:zebra,naturalist:giraffe,naturalist:elephant,"
+            + "naturalist:hippo,naturalist:rhino";
+    public double herdingRadiusBlocks = 24;   // how far an animal looks for herd-mates
+
     /** Sim constants, with any sim.* overrides from the file already applied. */
     public final EcologyParams sim = new EcologyParams();
 
@@ -102,5 +110,16 @@ public final class LoopConfig {
         if (stepTicks < 20) stepTicks = 20;
         if (activateRadiusCells < 0) activateRadiusCells = 0;
         if (deactivateMarginCells < 0) deactivateMarginCells = 0;
+        herdingRadiusBlocks = Math.max(8, Math.min(64, herdingRadiusBlocks));
+    }
+
+    /** Split a comma-separated id list: trimmed, no blanks, no duplicates, order preserved. */
+    public static java.util.List<String> idList(String ids) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String id : ids.split(",")) {
+            id = id.trim();
+            if (!id.isEmpty() && !out.contains(id)) out.add(id);
+        }
+        return out;
     }
 }

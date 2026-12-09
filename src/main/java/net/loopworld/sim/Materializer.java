@@ -7,11 +7,15 @@ import java.util.*;
  * Near players a cell is "active": it is filled with real entities, and the grid number just mirrors the live count
  * (so nothing is created or lost). When the player leaves, the live count is written back and entities are removed.
  * Activate radius < deactivate radius (margin) gives hysteresis so cells don't flicker.
+ * Spawns are biased by the cell's remembered composition, so a hunted sheep pasture comes back as sheep.
  */
 public final class Materializer {
     public interface Adapter {
         int live(int cell, Species s);
-        void spawn(int cell, Species s, int count);
+        /** Live counts per entity registry id, for composition mirroring. Null = not supported. */
+        default Map<String, Integer> liveByType(int cell, Species s) { return null; }
+        /** Spawn count animals; bias maps registry id -> remembered fraction of the pool (may be empty). */
+        void spawn(int cell, Species s, int count, Map<String, Double> bias);
         void despawn(int cell, Species s, int count);
     }
 
@@ -36,16 +40,20 @@ public final class Materializer {
                 for (Species s : Species.values()) {
                     int target = stochasticRound(g.get(s, c));
                     int delta = target - a.live(c, s);
-                    if (delta > 0) a.spawn(c, s, delta);
+                    if (delta > 0) a.spawn(c, s, delta, g.composition(s, c));
                 }
             }
-            for (Species s : Species.values()) g.set(s, c, a.live(c, s));   // live count is the truth
+            for (Species s : Species.values()) {               // live count is the truth
+                g.set(s, c, a.live(c, s));
+                g.setLiveComposition(s, c, a.liveByType(c, s));
+            }
         }
         for (int c : new ArrayList<>(active)) {
             if (!next.contains(c)) {                           // deactivate: write back, remove entities
                 for (Species s : Species.values()) {
                     int live = a.live(c, s);
                     g.set(s, c, live);
+                    g.setLiveComposition(s, c, a.liveByType(c, s));
                     if (live > 0) a.despawn(c, s, live);
                 }
                 g.setFrozen(c, false);

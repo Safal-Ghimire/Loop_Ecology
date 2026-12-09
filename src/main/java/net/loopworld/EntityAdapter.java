@@ -2,6 +2,7 @@ package net.loopworld;
 
 import net.loopworld.sim.EcologyGrid;
 import net.loopworld.sim.Materializer;
+import net.loopworld.sim.SpawnBias;
 import net.loopworld.sim.Species;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -21,7 +22,8 @@ import java.util.*;
 /**
  * Real-entity bridge for the Materializer. Species -> entity types come from loopworld.properties
  * (herbivoreEntityIds / predatorEntityIds / birdEntityIds), so mod animals (Naturalist, Realistic
- * Wildlife, ...) can be mapped without code changes.
+ * Wildlife, ...) can be mapped without code changes. Spawns are biased by the cell's remembered
+ * pool composition (SpawnBias), so a hunted sheep pasture comes back as sheep, not random cows.
  *
  * Not compiled against Minecraft in the sandbox. Lines marked VERIFY may need renaming in 26.3.
  */
@@ -32,31 +34,42 @@ public final class EntityAdapter implements Materializer.Adapter {
     private final EcologyGrid grid;
     private final RandomSource rng;
     private final Map<EntityType<?>, Species> mapping = new HashMap<>();
-    private final Map<Species, List<EntityType<?>>> bySpecies = new EnumMap<>(Species.class);
+    private final Map<String, EntityType<?>> typesById = new HashMap<>();
+    private final Map<Species, List<String>> idsBySpecies = new EnumMap<>(Species.class);
 
     public EntityAdapter(ServerLevel level, EcologyGrid grid, LoopConfig config) {
         this.level = level;
         this.grid = grid;
         this.rng = level.getRandom();                       // VERIFY in 26.3 (was getRandom)
-        for (Species s : Species.values()) bySpecies.put(s, new ArrayList<>());
+        for (Species s : Species.values()) idsBySpecies.put(s, new ArrayList<>());
         map(config.herbivoreEntityIds, Species.HERBIVORE);
         map(config.predatorEntityIds, Species.PREDATOR);
         map(config.birdEntityIds, Species.BIRD);
     }
 
     private void map(String ids, Species s) {
-        for (String id : ids.split(",")) {
-            id = id.trim();
-            if (id.isEmpty()) continue;
-            // VERIFY in 26.3: registry lookup (was BuiltInRegistries.ENTITY_TYPE.getOptional(ResourceLocation.parse(id)))
-            Optional<EntityType<?>> t = BuiltInRegistries.ENTITY_TYPE.getOptional(ResourceLocation.parse(id));
-            if (t.isPresent()) {
-                mapping.put(t.get(), s);
-                bySpecies.get(s).add(t.get());
-            } else {
-                LOG.log(System.Logger.Level.WARNING, "Unknown entity id '" + id + "' (mod not installed?), skipping");
+        for (String id : LoopConfig.idList(ids)) {
+            EntityType<?> t = resolve(id);
+            if (t != null) {
+                mapping.put(t, s);
+                typesById.put(id, t);
+                idsBySpecies.get(s).add(id);
             }
         }
+    }
+
+    /** Registry lookup; warns and returns null for ids from mods that are not installed. */
+    public static EntityType<?> resolve(String id) {
+        // VERIFY in 26.3: registry lookup (was BuiltInRegistries.ENTITY_TYPE.getOptional(ResourceLocation.parse(id)))
+        Optional<EntityType<?>> t = BuiltInRegistries.ENTITY_TYPE.getOptional(ResourceLocation.parse(id));
+        if (t.isEmpty()) LOG.log(System.Logger.Level.WARNING, "Unknown entity id '" + id + "' (mod not installed?), skipping");
+        return t.orElse(null);
+    }
+
+    /** Registry id string for an entity type (used to record which type died). */
+    public static String idOf(EntityType<?> t) {
+        // VERIFY in 26.3: registry key (was BuiltInRegistries.ENTITY_TYPE.getKey(t))
+        return BuiltInRegistries.ENTITY_TYPE.getKey(t).toString();
     }
 
     /** Which grid species this entity type belongs to, or null if unmapped. Used by the death hook too. */
@@ -88,12 +101,22 @@ public final class EntityAdapter implements Materializer.Adapter {
     public int live(int cell, Species s) { return wild(cell, s).size(); }
 
     @Override
-    public void spawn(int cell, Species s, int count) {
-        List<EntityType<?>> types = bySpecies.get(s);
-        if (types.isEmpty()) return;
+    public Map<String, Integer> liveByType(int cell, Species s) {
+        Map<String, Integer> counts = new HashMap<>();
+        for (Entity e : wild(cell, s)) counts.merge(idOf(e.getType()), 1, Integer::sum);
+        return counts;
+    }
+
+    @Override
+    public void spawn(int cell, Species s, int count, Map<String, Double> bias) {
+        List<String> ids = idsBySpecies.get(s);
+        if (ids.isEmpty()) return;
         int cx = cell % grid.n, cz = cell / grid.n;
+        Random javaRng = new Random(rng.nextLong());        // VERIFY in 26.3 (RandomSource.nextLong)
         for (int i = 0; i < count; i++) {
-            EntityType<?> t = types.get(rng.nextInt(types.size()));
+            String id = SpawnBias.pick(bias, ids, javaRng); // remembered composition biases the type pick
+            EntityType<?> t = typesById.get(id);
+            if (t == null) continue;
             for (int attempt = 0; attempt < 8; attempt++) {
                 int x = cx * grid.cellBlocks + rng.nextInt(grid.cellBlocks);
                 int z = cz * grid.cellBlocks + rng.nextInt(grid.cellBlocks);

@@ -42,6 +42,28 @@ Herbivores and wolves keep the existing pattern: they breed in the grid only in 
 entities are loaded; near players the cell is "active" (frozen) and breeding is left to vanilla or
 animal mods (Realistic Wildlife, Naturalist, ...).
 
+## Composition memory & biased spawns
+
+Each cell remembers **which entity types** make up its pools (fractions per registry id, e.g. 90% sheep / 10% cow):
+
+- A death removes that type's share (`EcologyGrid.recordDeath`); a cell hunted to zero **keeps its last mix as memory**.
+- While a cell is active, the Materializer mirrors the live per-type counts into the memory.
+- Migrants carry their home mix with them, so neighbouring cells blend gradually; abstract births keep the mix.
+- Materialization spawns sample from the memory (`SpawnBias`), so a hunted sheep pasture comes back as **sheep**,
+  not random cows. No memory (or the remembered mod is uninstalled) falls back to uniform over mapped types.
+
+Memory survives saves (format `LWE2`; older saves are rejected and start fresh). Changing the id mapping between
+saves remaps what still exists and renormalizes. At the default 20k world size the whole sim including composition
+mixing costs ~7 ms per in-game day.
+
+## Herding (animals that actually herd)
+
+`HerdingGoal` is a gentle "rejoin the herd" AI goal injected on entity load into the configured herding types only
+(`herdingEntityIds`: cows, sheep, goats, horses + Naturalist deer/boar/zebra/giraffe/elephant/hippo/rhino by default).
+An adult that has drifted from its herd-mates' centroid walks back; once close it stops and grazes. It is deliberately
+polite to existing AI: MOVE-flag only, never runs while the mob has an attack target, babies keep following parents,
+and panic/breeding/temptation goals always override it. Lone animals keep vanilla wandering. Hostiles are untouched.
+
 ## Kills reach the grid
 
 `LoopWorld` registers Fabric's `ServerLivingEntityEvents.AFTER_DEATH`: when a mapped **wild** animal
@@ -72,6 +94,9 @@ Known asymmetry: with materialization off, vanilla *births* near players are not
 | predatorEntityIds | minecraft:wolf | " |
 | birdEntityIds | parrot + Naturalist birds | ids from missing mods are skipped |
 | sim.\<field\> | see EcologyParams | override any sim constant, e.g. `sim.birdBirth=0.3`, `sim.birdCapacity=30` |
+| herdingEnabled | true | inject the herding goal into herdingEntityIds |
+| herdingEntityIds | cow, sheep, goat, horse + Naturalist herd animals | which species herd |
+| herdingRadiusBlocks | 24 | herd-mate search radius (clamped 8..64) |
 
 Bird defaults: `sim.birdBirth=0.25`, `sim.birdDeath=0.012`, `sim.birdColdDeath=0.035`,
 `sim.birdCapacity=24`, `sim.birdMove=0.25`, `sim.birdIdealTemp=15`, `sim.birdTempRange=20`.
@@ -88,4 +113,5 @@ java -cp out net.loopworld.sim.SimTest
 
 Covers: hemisphere-aware breeding season, migration conservation, hunt-and-recover (gradual refill,
 multi-season recovery, no explosion), carrying-capacity ceiling, config defaults/overrides/validation,
-save round-trip. All pass on JDK 17+ (the mod itself targets Java 25).
+save round-trip, composition memory (deaths, wipeout memory, migration mixing), biased spawn sampling,
+id-list parsing. All pass on JDK 17+ (the mod itself targets Java 25).

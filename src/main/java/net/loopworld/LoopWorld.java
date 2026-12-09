@@ -61,8 +61,26 @@ public class LoopWorld implements ModInitializer {
                 if (s == null || EntityAdapter.owned(entity)) return;      // unmapped or player-owned: not wild ecology
                 int c = grid.cellOfBlock(entity.getX(), entity.getZ());    // VERIFY in 26.3 (was getX/getZ)
                 if (grid.frozen(c)) return;
-                grid.set(s, c, grid.get(s, c) - 1);
+                grid.recordDeath(s, c, EntityAdapter.idOf(entity.getType()));   // pool -1, and remember which type died
             });
+
+            // Herding for animals that actually herd: inject a gentle "rejoin the herd" goal.
+            // MOVE-flag only, so panic/breeding/follow-parent/attack AI always overrides it.
+            if (config.herdingEnabled) {
+                Set<EntityType<?>> herdTypes = new HashSet<>();
+                for (String id : LoopConfig.idList(config.herdingEntityIds)) {
+                    EntityType<?> t = EntityAdapter.resolve(id);
+                    if (t != null) herdTypes.add(t);
+                }
+                // VERIFY in 26.3: Fabric API event (was ServerEntityEvents.ENTITY_LOAD)
+                ServerEntityEvents.ENTITY_LOAD.register((entity, lvl) -> {
+                    if (lvl != level || !herdTypes.contains(entity.getType())) return;
+                    if (entity instanceof Mob mob) {
+                        // VERIFY in 26.3: goalSelector (was mob.goalSelector.addGoal(priority, goal))
+                        mob.goalSelector.addGoal(5, new HerdingGoal(mob, config.herdingRadiusBlocks, 6.0, 1.0));
+                    }
+                });
+            }
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> save());
