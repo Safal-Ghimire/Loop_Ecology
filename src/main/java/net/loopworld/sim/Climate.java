@@ -13,4 +13,16 @@ public final class Climate {
         double swing = 4 + 14 * polar;                             // bigger seasons toward the poles
         return base + hemi * swing * Math.sin(2 * Math.PI * phase);
     }
+
+    /**
+     * 0..1: how deep into the local warm half-year (spring + summer) this row is.
+     * Ramps up through spring, peaks at the summer solstice, back to 0 at the autumn equinox.
+     * The two hemispheres have opposite seasons; the equator row follows the global calendar
+     * (its temperature barely swings anyway).
+     */
+    public static double breedingSeason(int cz, int n, double phase) {
+        double hemi = Math.signum(Math.sin(2 * Math.PI * cz / n));
+        double s = Math.sin(2 * Math.PI * phase);
+        return Math.max(0, hemi == 0 ? s : hemi * s);
+    }
 }

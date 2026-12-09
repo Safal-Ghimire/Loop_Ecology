@@ -1,10 +1,12 @@
 package net.loopworld;
 
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.loopworld.sim.*;
+import net.minecraft.server.level.ServerLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,7 +21,7 @@ public class LoopWorld implements ModInitializer {
     private EcologyGrid grid;
     private SeasonClock clock;
     private Materializer materializer;
-    private final EntityAdapter adapter = new EntityAdapter();
+    private EntityAdapter adapter;
     private Path saveFile;
     private long lastStepTick = 0;
 
@@ -30,18 +32,37 @@ public class LoopWorld implements ModInitializer {
         materializer = new Materializer(System.nanoTime());
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            ServerLevel level = server.overworld();          // VERIFY in 26.3 (was overworld())
             int cellBlocks = config.cellChunks * 16;
-            int n = Math.max(2, config.worldSizeBlocks / cellBlocks);
-            grid = new EcologyGrid(n, cellBlocks, server.overworld().getSeed(), new EcologyParams());
+            int n = config.worldSizeBlocks / cellBlocks;     // config.validate() guarantees exact tiling, n in [2..1024]
+            grid = new EcologyGrid(n, cellBlocks, level.getSeed(), config.sim);   // VERIFY in 26.3 (was getSeed)
+            adapter = new EntityAdapter(level, grid, config);
             // VERIFY in 26.3: how to get the world folder. In older versions: server.getWorldPath(LevelResource.ROOT)
             saveFile = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).resolve("loopworld_ecology.bin");
             if (Files.exists(saveFile)) {
                 try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(saveFile)))) {
                     grid.read(in);
                     LOGGER.info("Loaded ecology grid {}x{}", n, n);
-                } catch (IOException e) { LOGGER.warn("Ecology save unreadable, starting fresh: {}", e.toString()); }
+                } catch (IOException e) { LOGGER.warn("Ecology save unreadable (world size changed?), starting fresh: {}", e.toString()); }
             }
+            lastStepTick = level.getGameTime();              // don't replay the world's whole history on first tick
             EcologyApi.bind(grid);
+            LOGGER.info("Ecology grid {}x{} cells of {} blocks ({}x{} block world)", n, n, cellBlocks,
+                    config.worldSizeBlocks, config.worldSizeBlocks);
+
+            // Kills reach the grid even with materializeEntities=false: when a mapped wild animal dies
+            // in an unfrozen cell, decrement that cell's population. Births/migration then regrow it over
+            // seasons. Frozen (active) cells are skipped: there the Materializer mirrors the live count.
+            // VERIFY in 26.3: Fabric API event (was ServerLivingEntityEvents.AFTER_DEATH)
+            ServerLivingEntityEvents.AFTER_DEATH.register((entity, damageSource) -> {
+                if (grid == null || adapter == null) return;
+                if (entity.level() != level) return;                       // overworld only  // VERIFY in 26.3
+                Species s = adapter.speciesOf(entity.getType());
+                if (s == null || EntityAdapter.owned(entity)) return;      // unmapped or player-owned: not wild ecology
+                int c = grid.cellOfBlock(entity.getX(), entity.getZ());    // VERIFY in 26.3 (was getX/getZ)
+                if (grid.frozen(c)) return;
+                grid.set(s, c, grid.get(s, c) - 1);
+            });
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> save());
@@ -52,7 +73,7 @@ public class LoopWorld implements ModInitializer {
             double phase = clock.yearPhase(now);
             EcologyApi.setYearPhase(phase);
             if (now - lastStepTick < config.stepTicks) return;
-            double days = (now - lastStepTick) / 24000.0;
+            double days = Math.min((now - lastStepTick) / 24000.0, 1.0);   // cap catch-up after lag/pause
             lastStepTick = now;
             grid.step(days, phase);
 
