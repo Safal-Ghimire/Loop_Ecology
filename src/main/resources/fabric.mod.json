@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "loopworld",
+  "version": "${version}",
+  "name": "Loop World",
+  "description": "A fixed-size, wrap-around, Earth-like world with living ecology.",
+  "environment": "*",
+  "entrypoints": { "main": [ "net.loopworld.LoopWorld" ] },
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
